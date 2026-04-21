@@ -35,7 +35,8 @@ const scanSchema = new mongoose.Schema({
   timestamp: { type: Number, default: Date.now },
   scanDate: String,
   scanTime: String,
-  srNo: Number
+  srNo: Number,
+  type: { type: String, default: 'scanned' } // 'scanned' or 'generated'
 });
 const CloudScan = mongoose.model('Scan', scanSchema);
 

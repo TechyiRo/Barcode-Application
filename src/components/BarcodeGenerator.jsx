@@ -1,8 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Plus, Trash2, Download, Upload, FileText, FileArchive, Settings2, Barcode as BarcodeIcon, QrCode as QrIcon } from 'lucide-react';
+import { Plus, Trash2, Download, Upload, FileText, FileArchive, Settings2, Barcode as BarcodeIcon, QrCode as QrIcon, Printer } from 'lucide-react';
 import JsBarcode from 'jsbarcode';
 import { QRCodeSVG } from 'qrcode.react';
-import { encodeBarcodeData } from '../utils/barcodeUtils';
+import { encodeBarcodeData, getApiBase, getCurrentTimestamp } from '../utils/barcodeUtils';
 import { toast } from 'react-hot-toast';
 import Papa from 'papaparse';
 import QRCode from 'qrcode';
@@ -11,60 +11,125 @@ import JSZip from 'jszip';
 import './BarcodeGenerator.css';
 
 const BarcodeGenerator = () => {
-  const [formData, setFormData] = useState({
-    name: '',
-    partCode: '',
-    customFields: [
-      { label: 'Batch No', value: '' }
-    ],
-    format: 'CODE128', // or 'QR'
+  const [items, setItems] = useState([
+    { id: '1', name: '', partCode: '', batch: '', status: 'pending' }
+  ]);
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [settings, setSettings] = useState({
+    format: 'CODE128',
     labelWidth: 60,
     labelHeight: 40
   });
 
-  const [bulkData, setBulkData] = useState([]);
   const previewRef = useRef(null);
-
-  const addCustomField = () => {
-    if (formData.customFields.length >= 5) {
-      toast.error('Maximum 5 custom fields allowed');
-      return;
-    }
-    setFormData({
-      ...formData,
-      customFields: [...formData.customFields, { label: '', value: '' }]
-    });
-  };
-
-  const removeCustomField = (index) => {
-    const newFields = [...formData.customFields];
-    newFields.splice(index, 1);
-    setFormData({ ...formData, customFields: newFields });
-  };
-
-  const updateCustomField = (index, key, value) => {
-    const newFields = [...formData.customFields];
-    newFields[index][key] = value;
-    setFormData({ ...formData, customFields: newFields });
-  };
-
-  const payload = encodeBarcodeData(formData);
+  const currentItem = items[selectedIdx] || items[0];
+  const payload = encodeBarcodeData({
+    name: currentItem.name,
+    partCode: currentItem.partCode,
+    customFields: [{ label: 'Batch', value: currentItem.batch }]
+  });
+  
+  const compactPayload = currentItem.partCode || '';
+  const activePayload = settings.format === 'CODE128' ? compactPayload : payload;
 
   useEffect(() => {
-    if (formData.format === 'CODE128' && previewRef.current) {
+    if (settings.format === 'CODE128' && previewRef.current) {
       try {
-        JsBarcode(previewRef.current, payload, {
+        JsBarcode(previewRef.current, activePayload, {
           format: "CODE128",
-          width: 2,
+          width: 2.5,
           height: 60,
           displayValue: false,
           margin: 10
         });
-      } catch (e) {
-        console.error('JsBarcode error', e);
-      }
+      } catch (e) {}
     }
-  }, [payload, formData.format]);
+  }, [activePayload, settings.format, selectedIdx]);
+
+  const addRow = () => {
+    setItems([...items, { id: Date.now().toString(), name: '', partCode: '', batch: '', status: 'pending' }]);
+    setSelectedIdx(items.length);
+  };
+
+  const updateItem = (id, field, value) => {
+    setItems(items.map(item => item.id === id ? { ...item, [field]: value } : item));
+  };
+
+  const removeItem = (id) => {
+    if (items.length <= 1) return;
+    const newItems = items.filter(item => item.id !== id);
+    setItems(newItems);
+    if (selectedIdx >= newItems.length) setSelectedIdx(newItems.length - 1);
+  };
+
+  const handleBulkPaste = (e) => {
+    e.preventDefault();
+    const data = e.clipboardData.getData('text');
+    const rows = data.split('\n').filter(r => r.trim());
+    
+    const newItems = rows.map(row => {
+      const cols = row.split('\t'); // Tab separated (Excel)
+      const name = cols[0] || '';
+      const part = cols[1] || '';
+      const batch = cols[2] || '';
+      
+      return {
+        id: Math.random().toString(),
+        name,
+        partCode: part,
+        batch,
+        status: 'pending'
+      };
+    });
+
+    if (newItems.length > 0) {
+      setItems([...items.filter(i => i.name || i.partCode), ...newItems]);
+      toast.success(`Imported ${newItems.length} rows from clipboard`);
+    }
+  };
+
+  const handleSaveAndPrint = async () => {
+    const validItems = items.filter(i => i.name && i.partCode);
+    if (validItems.length === 0) {
+      toast.error('Please fill at least one row with Name and Part Code');
+      return;
+    }
+
+    const t = toast.loading(`Processing ${validItems.length} labels...`);
+    const { date, time } = getCurrentTimestamp();
+
+    try {
+      for (const item of validItems) {
+        await fetch(`${getApiBase()}/scans`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: item.name,
+            partCode: item.partCode,
+            customFields: [{ label: 'Batch', value: item.batch }],
+            scanDate: date,
+            scanTime: time,
+            type: 'generated'
+          })
+        });
+      }
+      toast.success('Batch saved and ready to print!', { id: t });
+      setTimeout(() => window.print(), 500);
+    } catch (err) {
+      toast.error('Offline Mode: Printing only', { id: t });
+      setTimeout(() => window.print(), 500);
+    }
+  };
+
+  const getBarcodeURL = (text) => {
+    const canvas = document.createElement('canvas');
+    try {
+      JsBarcode(canvas, text, { format: "CODE128", width: 2, height: 40, displayValue: true, fontSize: 12 });
+      return canvas.toDataURL();
+    } catch (e) { return ''; }
+  };
+
+
 
   const handleFileUpload = (e) => {
     const file = e.target.files[0];
@@ -73,298 +138,138 @@ const BarcodeGenerator = () => {
     Papa.parse(file, {
       header: true,
       complete: (results) => {
-        if (results.data.length > 10000) {
-          toast.error('Maximum 10,000 rows allowed');
-          return;
-        }
-        setBulkData(results.data);
-        toast.success(`Successfully loaded ${results.data.length} records`);
-      },
-      error: (err) => {
-        toast.error('Failed to parse CSV');
-        console.error(err);
+        const newItems = results.data
+          .filter(row => row.Name || row.PartCode)
+          .map(row => ({
+            id: Math.random().toString(),
+            name: row.Name || row.name || 'N/A',
+            partCode: row.PartCode || row.partCode || 'N/A',
+            batch: row.Batch || row.batch || '',
+            status: 'pending'
+          }));
+        
+        setItems([...items.filter(i => i.name || i.partCode), ...newItems]);
+        toast.success(`Loaded ${newItems.length} records into batch editor`);
       }
     });
-  };
-
-  const generatePDF = async () => {
-    const items = bulkData.length > 0 ? bulkData : [formData];
-    
-    const doc = new jsPDF({
-      orientation: 'portrait',
-      unit: 'mm',
-      format: [formData.labelWidth, formData.labelHeight]
-    });
-
-    toast.loading(`Generating labels...`, { id: 'pdf-gen' });
-
-    for (let i = 0; i < items.length; i++) {
-      if (i > 0) doc.addPage([formData.labelWidth, formData.labelHeight]);
-      
-      const item = items[i];
-      // Normalize item fields if from CSV
-      const normalizedItem = {
-        name: item.Name || item.name || 'N/A',
-        partCode: item.PartCode || item.partCode || 'N/A',
-        customFields: item.customFields || []
-      };
-
-      // Add other columns from CSV as custom fields if not Name/PartCode
-      if (bulkData.length > 0) {
-        const extraFields = Object.keys(item).filter(k => k !== 'Name' && k !== 'PartCode');
-        extraFields.forEach(k => {
-          normalizedItem.customFields.push({ label: k, value: item[k] });
-        });
-      }
-
-      const itemPayload = encodeBarcodeData(normalizedItem);
-      
-      try {
-        if (formData.format === 'CODE128') {
-          const canvas = document.createElement('canvas');
-          JsBarcode(canvas, itemPayload, { 
-            format: "CODE128", 
-            displayValue: false,
-            height: 50,
-            margin: 0
-          });
-          const imgData = canvas.toDataURL('image/png');
-          doc.addImage(imgData, 'PNG', 5, 5, formData.labelWidth - 10, 12);
-        } else {
-          const qrDataUrl = await QRCode.toDataURL(itemPayload, { margin: 1 });
-          const qrSize = Math.min(formData.labelWidth, formData.labelHeight) * 0.4;
-          doc.addImage(qrDataUrl, 'PNG', (formData.labelWidth - qrSize) / 2, 2, qrSize, qrSize);
-        }
-
-        // Draw Text
-        doc.setFontSize(8);
-        doc.setFont('helvetica', 'bold');
-        doc.text(normalizedItem.name, formData.labelWidth / 2, 22, { align: 'center' });
-        
-        doc.setFontSize(7);
-        doc.setFont('helvetica', 'normal');
-        doc.text(`Part: ${normalizedItem.partCode}`, formData.labelWidth / 2, 26, { align: 'center' });
-        
-        let y = 30;
-        normalizedItem.customFields.slice(0, 3).forEach(f => {
-          if (f.label && f.value) {
-            doc.text(`${f.label}: ${f.value}`, formData.labelWidth / 2, y, { align: 'center' });
-            y += 3.5;
-          }
-        });
-      } catch (err) {
-        console.error('Error generating label for item', i, err);
-      }
-    }
-
-    doc.save(`labels_${Date.now()}.pdf`);
-    toast.dismiss('pdf-gen');
-    toast.success('PDF Downloaded');
-  };
-
-  const generateZIP = async () => {
-    const items = bulkData.length > 0 ? bulkData : [formData];
-    const zip = new JSZip();
-    
-    toast.loading('Preparing ZIP...', { id: 'zip-gen' });
-
-    for (let i = 0; i < items.length; i++) {
-        const item = items[i];
-        const normalizedItem = {
-          name: item.Name || item.name || `item-${i}`,
-          partCode: item.PartCode || item.partCode || 'N/A',
-          customFields: item.customFields || []
-        };
-        const itemPayload = encodeBarcodeData(normalizedItem);
-        
-        let imgData;
-        if (formData.format === 'CODE128') {
-          const canvas = document.createElement('canvas');
-          JsBarcode(canvas, itemPayload, { format: "CODE128", displayValue: true });
-          imgData = canvas.toDataURL('image/png').split(',')[1];
-        } else {
-          const qrDataUrl = await QRCode.toDataURL(itemPayload);
-          imgData = qrDataUrl.split(',')[1];
-        }
-        
-        zip.file(`${normalizedItem.name.replace(/[^a-z0-9]/gi, '_')}_${i}.png`, imgData, { base64: true });
-    }
-
-    const content = await zip.generateAsync({ type: "blob" });
-    const link = document.createElement('a');
-    link.href = URL.createObjectURL(content);
-    link.download = `barcodes_${Date.now()}.zip`;
-    link.click();
-    
-    toast.dismiss('zip-gen');
-    toast.success('ZIP Downloaded');
   };
 
   return (
-    <div className="generator-grid">
-      <div className="card glass animate-fade-in">
-        <h2 className="card-title">
-          <BarcodeIcon className="text-primary" />
-          Generation Settings
-        </h2>
-        
-        <div className="form-grid">
-          <div className="form-group">
-            <label className="form-label">Product Name</label>
-            <input 
-              type="text" 
-              className="input-field" 
-              placeholder="e.g. Bolt M8"
-              value={formData.name}
-              onChange={(e) => setFormData({...formData, name: e.target.value})}
-            />
-          </div>
-          
-          <div className="form-group">
-            <label className="form-label">Part Code</label>
-            <input 
-              type="text" 
-              className="input-field" 
-              placeholder="e.g. HW-1023"
-              value={formData.partCode}
-              onChange={(e) => setFormData({...formData, partCode: e.target.value})}
-            />
-          </div>
-        </div>
-
-        <div className="custom-fields-section">
-          <div className="section-header-small">
-            <label className="form-label">Custom Fields ({formData.customFields.length}/5)</label>
-            <button className="btn-icon" onClick={addCustomField}>
-              <Plus size={18} />
-            </button>
-          </div>
-          
-          {formData.customFields.map((field, index) => (
-            <div key={index} className="custom-field-row animate-fade-in">
-              <input 
-                type="text" 
-                placeholder="Label" 
-                className="input-field"
-                value={field.label}
-                onChange={(e) => updateCustomField(index, 'label', e.target.value)}
-              />
-              <input 
-                type="text" 
-                placeholder="Value" 
-                className="input-field"
-                value={field.value}
-                onChange={(e) => updateCustomField(index, 'value', e.target.value)}
-              />
-              <button className="btn-icon-danger" onClick={() => removeCustomField(index)}>
-                <Trash2 size={18} />
+    <div className="workbench-container">
+      <div className="workbench-main">
+        <div className="card glass bench-card">
+          <div className="bench-header">
+            <div>
+              <h2 className="card-title">✨ Batch Editor</h2>
+              <p className="card-desc">Rapid inventory labeling workbench. Paste data or type below. 🚀</p>
+            </div>
+            <div className="bench-actions">
+              <button className="btn-premium" onClick={() => document.getElementById('bulk-upload').click()}>
+                <span className="config-emoji">📂</span>
+                <span style={{ fontSize: '0.7rem', fontWeight: '800' }}>IMPORT CSV</span>
+                <input type="file" id="bulk-upload" accept=".csv" onChange={handleFileUpload} hidden />
+              </button>
+              <button className="btn-premium" onClick={addRow}>
+                <span className="config-emoji">➕</span>
+                <span style={{ fontSize: '0.7rem', fontWeight: '800' }}>ADD ROW</span>
+              </button>
+              <button className="btn-premium active-pulsar" onClick={handleSaveAndPrint}>
+                <span className="config-emoji">🖨️</span>
+                <span style={{ fontSize: '0.7rem', fontWeight: '800' }}>SAVE & PRINT</span>
               </button>
             </div>
-          ))}
-        </div>
-
-        <div className="format-toggle">
-          <label className="form-label">Barcode Format</label>
-          <div className="toggle-group">
-            <button 
-              className={`toggle-btn ${formData.format === 'CODE128' ? 'active' : ''}`}
-              onClick={() => setFormData({...formData, format: 'CODE128'})}
-            >
-              <BarcodeIcon size={18} /> Code 128
-            </button>
-            <button 
-              className={`toggle-btn ${formData.format === 'QR' ? 'active' : ''}`}
-              onClick={() => setFormData({...formData, format: 'QR'})}
-            >
-              <QrIcon size={18} /> QR Code
-            </button>
           </div>
-        </div>
 
-        <div className="size-config">
-          <div className="form-group">
-            <label className="form-label">Width (mm)</label>
-            <input 
-              type="number" 
-              className="input-field" 
-              value={formData.labelWidth}
-              onChange={(e) => setFormData({...formData, labelWidth: parseInt(e.target.value)})}
-            />
-          </div>
-          <div className="form-group">
-            <label className="form-label">Height (mm)</label>
-            <input 
-              type="number" 
-              className="input-field" 
-              value={formData.labelHeight}
-              onChange={(e) => setFormData({...formData, labelHeight: parseInt(e.target.value)})}
-            />
+          <div className="table-viewport" onPaste={handleBulkPaste}>
+            <table className="bench-table">
+              <thead>
+                <tr>
+                  <th width="50">NO.</th>
+                  <th>📦 PRODUCT NAME</th>
+                  <th>🏷️ PART/SKU CODE</th>
+                  <th>🔢 BATCH/SERIAL</th>
+                  <th width="60">DEL</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((item, idx) => (
+                  <tr key={item.id} className={idx === selectedIdx ? 'selected' : ''} onClick={() => setSelectedIdx(idx)}>
+                    <td style={{ paddingLeft: '1.5rem', fontWeight: '800', opacity: 0.5 }}>{idx + 1}</td>
+                    <td><input type="text" value={item.name} onChange={(e) => updateItem(item.id, 'name', e.target.value)} placeholder="Entry product name..." className="cell-input" /></td>
+                    <td><input type="text" value={item.partCode} onChange={(e) => updateItem(item.id, 'partCode', e.target.value)} placeholder="Enter unique code..." className="cell-input" /></td>
+                    <td><input type="text" value={item.batch} onChange={(e) => updateItem(item.id, 'batch', e.target.value)} placeholder="Batch number..." className="cell-input" /></td>
+                    <td className="text-center">
+                      <button className="btn-icon-danger" onClick={(e) => { e.stopPropagation(); removeItem(item.id); }}>
+                        <Trash2 size={16} />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       </div>
 
-      <div className="preview-column">
-        <div className="card glass preview-card animate-fade-in">
-          <h2 className="card-title">Label Preview</h2>
-          <div className="label-preview-container">
-            <div 
-              className="label-box" 
-              style={{ 
-                width: `${formData.labelWidth * 4}px`, 
-                height: `${formData.labelHeight * 4}px` 
-              }}
-            >
-              <div className="label-content">
-                {formData.format === 'CODE128' ? (
-                  <svg ref={previewRef}></svg>
-                ) : (
-                  <QRCodeSVG value={payload} size={80} />
-                )}
-                <div className="label-details">
-                  <div className="detail-name">{formData.name || 'Product Name'}</div>
-                  <div className="detail-part">Part: {formData.partCode || 'Part Code'}</div>
-                  {formData.customFields.map((f, i) => f.label && (
-                    <div key={i} className="detail-custom">{f.label}: {f.value}</div>
-                  ))}
-                </div>
-              </div>
+      <div className="workbench-sidebar">
+        <div className="card glass side-config">
+          <h3 className="section-title"><span className="config-emoji">⚙️</span> CONFIGURATION</h3>
+          <div className="setting-item">
+            <label>Output Format</label>
+            <div className="luxury-toggle">
+              <button className={`lux-btn ${settings.format === 'CODE128' ? 'active' : ''}`} onClick={() => setSettings({...settings, format: 'CODE128'})}>1D BARCODE</button>
+              <button className={`lux-btn ${settings.format === 'QR' ? 'active' : ''}`} onClick={() => setSettings({...settings, format: 'QR'})}>2D QR CODE</button>
             </div>
           </div>
-          
-          <div className="action-buttons">
-            <button className="btn btn-primary" onClick={generatePDF}>
-              <Download size={18} /> Download Labels (PDF)
-            </button>
-            <button className="btn btn-secondary" style={{ marginTop: '0.5rem' }} onClick={generateZIP}>
-              <FileArchive size={18} /> Download Individual PNGs (ZIP)
-            </button>
+          <div className="setting-grid">
+            <div className="setting-item">
+              <label>Width (mm)</label>
+              <input type="number" className="input-field" value={settings.labelWidth} onChange={(e) => setSettings({...settings, labelWidth: parseInt(e.target.value)})} />
+            </div>
+            <div className="setting-item">
+              <label>Height (mm)</label>
+              <input type="number" className="input-field" value={settings.labelHeight} onChange={(e) => setSettings({...settings, labelHeight: parseInt(e.target.value)})} />
+            </div>
           </div>
         </div>
 
-        <div className="card glass bulk-card animate-fade-in">
-          <h2 className="card-title">Bulk Generation</h2>
-          <p className="card-desc">Upload CSV with Name, PartCode columns</p>
-          
-          <div className="bulk-actions">
-            <label className="btn btn-secondary upload-btn">
-              <Upload size={18} /> Upload CSV
-              <input type="file" accept=".csv" onChange={handleFileUpload} hidden />
-            </label>
-            
-            {bulkData.length > 0 && (
-              <div className="bulk-info animate-fade-in">
-                <span className="badge">{bulkData.length} records loaded</span>
-                <div className="bulk-btn-group">
-                  <button className="btn btn-primary" onClick={generatePDF}>
-                    <FileText size={18} /> PDF
-                  </button>
-                  <button className="btn btn-secondary" onClick={generateZIP}>
-                    <FileArchive size={18} /> ZIP
-                  </button>
+        <div className="card glass side-preview">
+          <h3 className="section-title"><span className="config-emoji">👁️</span> LIVE PREVIEW</h3>
+          <div className="preview-mini-glass">
+            <div className="label-box-premium" style={{ width: `${settings.labelWidth * 3}px`, height: `${settings.labelHeight * 3}px` }}>
+                 <div className="label-content">
+                    {settings.format === 'CODE128' ? (
+                      <svg ref={previewRef} style={{ maxWidth: '100%' }}></svg>
+                    ) : (
+                      <QRCodeSVG value={activePayload} size={50} />
+                    )}
+                    <div className="label-details" style={{ marginTop: '5px' }}>
+                      <div className="detail-name" style={{ fontSize: '10px', fontWeight: '900' }}>{currentItem.name || 'UNNAMED PRODUCT'}</div>
+                      <div className="detail-part" style={{ fontSize: '8px' }}>{currentItem.partCode || 'NO-CODE'}</div>
+                    </div>
+                 </div>
+            </div>
+            <p style={{ fontSize: '0.65rem', color: 'var(--text-muted)', textAlign: 'center', opacity: 0.6, letterSpacing: '0.1em' }}>
+              CURRENT SELECTION: ROW #{selectedIdx + 1}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Hidden printing grid */}
+      <div className="print-only-area">
+        <div className="print-grid">
+          {items.filter(i => i.name && i.partCode).map((item, idx) => (
+            <div key={idx} className="print-label-grid-item">
+              <div className="print-label-content">
+                <img src={getBarcodeURL(item.partCode)} alt="bc" className="print-barcode-img" />
+                <div className="print-details-compact">
+                  <div className="print-name-small">{item.name}</div>
+                  <div className="print-part-small">{item.partCode}</div>
                 </div>
               </div>
-            )}
-          </div>
+            </div>
+          ))}
         </div>
       </div>
     </div>

@@ -239,6 +239,7 @@ const ScannedTable = ({ data, onDelete, onClear }) => {
               <th className="th-time" onClick={() => requestSort('scanTime')}>
                 Time <ArrowUpDown size={14} />
               </th>
+              <th className="th-action">Type</th>
               <th className="th-action">Action</th>
             </tr>
           </thead>
@@ -264,6 +265,11 @@ const ScannedTable = ({ data, onDelete, onClear }) => {
                   })}
                   <td className="td-date" data-label="Date">{item.scanDate}</td>
                   <td className="td-time" data-label="Time">{item.scanTime}</td>
+                  <td className="td-action">
+                    <span className={`type-badge ${item.type || 'scanned'}`}>
+                      {item.type || 'scanned'}
+                    </span>
+                  </td>
                   <td className="td-action">
                     <button className="delete-row-btn" onClick={() => onDelete(item.id)}>
                       <Trash2 size={16} />
